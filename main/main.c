@@ -4,11 +4,7 @@
 #include <stdlib.h>
 
 #include "driver/gpio.h"
-#include "driver/spi_master.h"
 #include "esp_log.h"
-#include "esp_lcd_io_spi.h"
-#include "esp_lcd_panel_ops.h"
-#include "esp_lcd_panel_vendor.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -19,22 +15,14 @@
 #include "tinyusb_cdc_acm.h"
 #include "class/hid/hid_device.h"
 
-#define LCD_HOST       SPI2_HOST
-#define LCD_PIN_CS     10
-#define LCD_PIN_DC      8
-#define LCD_PIN_MOSI   11
-#define LCD_PIN_SCLK   12
-#define LCD_PIN_RST     9
 #define LCD_PIN_BL      7
 #define BOOT_PIN        0
 
-#define LCD_W         240
-#define LCD_H         135
+#undef LINE_MAX
 #define LINE_MAX      128
 #define HEARTBEAT_MS 1000
 
 static const char *TAG = "macro_terminal";
-static esp_lcd_panel_handle_t panel;
 static QueueHandle_t line_queue;
 
 typedef struct {
@@ -182,65 +170,11 @@ static void IRAM_ATTR boot_isr(void *arg) {
     }
 }
 
-// --- LCD 顏色渲染任務 ---
-static void lcd_task(void *arg) {
-    // 申請足夠畫滿整個螢幕的記憶體
-    uint16_t *color_map = malloc(LCD_W * LCD_H * sizeof(uint16_t));
-    if (!color_map) vTaskDelete(NULL);
-
-    while (true) {
-        bool armed;
-        portENTER_CRITICAL(&state_lock);
-        armed = ui.armed;
-        portEXIT_CRITICAL(&state_lock);
-
-        // 定義顏色 (RGB565格式)：綠色(武裝), 紅色(鎖定)
-        uint16_t fill_color = armed ? 0x07E0 : 0xF800;
-
-        // 填滿顏色陣列
-        for (int i = 0; i < LCD_W * LCD_H; i++) {
-            color_map[i] = fill_color;
-        }
-
-        // 把顏色刷上螢幕
-        esp_lcd_panel_draw_bitmap(panel, 0, 0, LCD_W, LCD_H, color_map);
-        
-        vTaskDelay(pdMS_TO_TICKS(100)); // 10FPS 更新頻率
-    }
-}
-
-// --- 硬體初始化 ---
+// --- LCD 關閉初始化：僅維持背光關閉 ---
 static void init_lcd(void) {
     gpio_config_t bl = { .pin_bit_mask = 1ULL << LCD_PIN_BL, .mode = GPIO_MODE_OUTPUT };
     gpio_config(&bl);
-    gpio_set_level(LCD_PIN_BL, 1);
-
-    spi_bus_config_t bus = {
-        .sclk_io_num = LCD_PIN_SCLK, .mosi_io_num = LCD_PIN_MOSI,
-        .miso_io_num = -1, .quadwp_io_num = -1, .quadhd_io_num = -1,
-        .max_transfer_sz = LCD_W * LCD_H * 2,
-    };
-    spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO);
-
-    esp_lcd_panel_io_handle_t io;
-    esp_lcd_panel_io_spi_config_t io_cfg = {
-        .dc_gpio_num = LCD_PIN_DC, .cs_gpio_num = LCD_PIN_CS,
-        .pclk_hz = 40 * 1000 * 1000, .lcd_cmd_bits = 8, .lcd_param_bits = 8,
-        .spi_mode = 0, .trans_queue_depth = 10,
-    };
-    esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io_cfg, &io);
-
-    esp_lcd_panel_dev_config_t panel_cfg = {
-        .reset_gpio_num = LCD_PIN_RST, .bits_per_pixel = 16,
-        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
-    };
-    esp_lcd_new_panel_st7789(io, &panel_cfg, &panel);
-    esp_lcd_panel_reset(panel);
-    esp_lcd_panel_init(panel);
-    // ST7789 偏移設定
-    esp_lcd_panel_set_gap(panel, 40, 53); 
-    esp_lcd_panel_invert_color(panel, true); // 確保顏色顯示正確
-    esp_lcd_panel_disp_on_off(panel, true);
+    gpio_set_level(LCD_PIN_BL, 0);
 }
 
 void app_main(void) {
@@ -271,7 +205,6 @@ void app_main(void) {
 
     xTaskCreate(command_task, "command", 4096, NULL, 5, NULL);
     xTaskCreate(safety_task, "safety", 3072, NULL, 5, NULL);
-    xTaskCreate(lcd_task, "lcd", 4096, NULL, 3, NULL);
 
     ESP_LOGI(TAG, "自動化巨集終端啟動完成！");
 }
